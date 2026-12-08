@@ -37,6 +37,53 @@
             width: 100%; padding: 10px; box-sizing: border-box; 
             border: 1px solid #ccc; border-radius: 5px; font-size: 16px; 
         }
+
+        /* Tax & Discount Row Styles */
+        .tax-discount-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 12px;
+            margin-bottom: 15px;
+        }
+        @media (max-width: 480px) { .tax-discount-grid { grid-template-columns: 1fr; } }
+        .input-with-select {
+            display: flex;
+            gap: 5px;
+        }
+        .input-with-select input {
+            flex: 1;
+        }
+        .input-with-select select {
+            width: 72px;
+            padding: 10px 6px;
+            background-color: #f8f9fa;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .net-preview-box {
+            background: #eef7fb;
+            border-left: 4px solid #3498db;
+            padding: 10px 12px;
+            border-radius: 4px;
+            margin-bottom: 15px;
+            font-size: 13.5px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+        .net-preview-box .final-amt {
+            font-size: 16px;
+            font-weight: bold;
+            color: #2c3e50;
+        }
+        .amt-breakdown-sub {
+            display: block;
+            font-size: 11px;
+            color: #7f8c8d;
+            margin-top: 3px;
+        }
         
         .main-btn { 
             width: 100%; padding: 12px; background-color: #3498db; color: white; 
@@ -140,8 +187,43 @@
         <div class="grid-2">
             <div class="card">
                 <h2 id="expense-title">🛒 Add Expense</h2>
-                <div class="form-group"><label>Item Name</label><input type="text" id="item-name" placeholder="e.g., Dinner, Chicken"></div>
-                <div class="form-group"><label>Amount (₹)</label><input type="number" id="amount" placeholder="0.00" step="0.01"></div>
+                <div class="form-group">
+                    <label>Item Name</label>
+                    <input type="text" id="item-name" placeholder="e.g., Dinner, Chicken">
+                </div>
+                <div class="form-group">
+                    <label>Base Amount (₹)</label>
+                    <input type="number" id="amount" placeholder="0.00" step="0.01" oninput="updateLiveExpensePreview()">
+                </div>
+                
+                <div class="tax-discount-grid">
+                    <div>
+                        <label style="font-size: 13px;">Discount (Optional)</label>
+                        <div class="input-with-select">
+                            <input type="number" id="discount-val" placeholder="0" min="0" step="0.01" oninput="updateLiveExpensePreview()">
+                            <select id="discount-type" onchange="updateLiveExpensePreview()">
+                                <option value="percent">%</option>
+                                <option value="flat">₹</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div>
+                        <label style="font-size: 13px;">GST / Tax (Optional)</label>
+                        <div class="input-with-select">
+                            <input type="number" id="gst-val" placeholder="0" min="0" step="0.01" oninput="updateLiveExpensePreview()">
+                            <select id="gst-type" onchange="updateLiveExpensePreview()">
+                                <option value="percent">%</option>
+                                <option value="flat">₹</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="net-preview-box" id="live-expense-preview">
+                    <span id="preview-Wait-text" style="color: #555;">Final Item Total:</span>
+                    <span class="final-amt" id="preview-final-amt">₹0.00</span>
+                </div>
+
                 <div class="form-group"><label>Who Paid?</label><select id="paid-by"></select></div>
                 <div class="form-group">
                     <label>Split among:</label>
@@ -172,7 +254,7 @@
             <h2>📜 Transaction History</h2>
             <div style="overflow-x: auto;">
                 <table id="expenses-table">
-                    <thead><tr><th>Item</th><th>Amount</th><th>Paid By</th><th>Shared By (Qty)</th><th>Actions</th></tr></thead>
+                    <thead><tr><th>Item</th><th>Net Amount</th><th>Paid By</th><th>Shared By (Qty)</th><th>Actions</th></tr></thead>
                     <tbody></tbody>
                 </table>
             </div>
@@ -235,13 +317,18 @@
             expenses = parsed.expenses || [];
             payments = parsed.payments || [];
 
-            // Backward Compatibility: Convert old Arrays to new Object format {Person: 1}
+            // Backward Compatibility: Convert old Arrays to new Object format {Person: 1} & ensure baseAmount/discount/gst fields exist
             expenses.forEach(exp => {
                 if (Array.isArray(exp.sharedBy)) {
                     let newShared = {};
                     exp.sharedBy.forEach(p => newShared[p] = 1);
                     exp.sharedBy = newShared;
                 }
+                if (exp.baseAmount === undefined) exp.baseAmount = exp.amount;
+                if (exp.discountVal === undefined) exp.discountVal = 0;
+                if (exp.discountType === undefined) exp.discountType = 'percent';
+                if (exp.gstVal === undefined) exp.gstVal = 0;
+                if (exp.gstType === undefined) exp.gstType = 'percent';
             });
             
             if (people.length > 0) {
@@ -264,6 +351,61 @@
             localStorage.removeItem('billSplitterUltimate');
             location.reload();
         }
+    }
+
+    // --- Helper for Item Net Calculation (Base - Discount + GST) ---
+    function computeItemBreakdown(baseAmount, discountVal, discountType, gstVal, gstType) {
+        let base = parseFloat(baseAmount) || 0;
+        let dVal = parseFloat(discountVal) || 0;
+        let gVal = parseFloat(gstVal) || 0;
+
+        let discountAmt = discountType === 'percent' ? (base * dVal / 100) : dVal;
+        let taxableAmt = Math.max(0, base - discountAmt);
+        let gstAmt = gstType === 'percent' ? (taxableAmt * gVal / 100) : gVal;
+        let finalAmt = taxableAmt + gstAmt;
+
+        return {
+            base,
+            discountAmt,
+            taxableAmt,
+            gstAmt,
+            finalAmt
+        };
+    }
+
+    function updateLiveExpensePreview() {
+        const base = document.getElementById('amount').value;
+        const dVal = document.getElementById('discount-val').value;
+        const dType = document.getElementById('discount-type').value;
+        const gVal = document.getElementById('gst-val').value;
+        const gType = document.getElementById('gst-type').value;
+
+        const res = computeItemBreakdown(base, dVal, dType, gVal, gType);
+        const labelEl = document.getElementById('preview-Wait-text');
+        const amtEl = document.getElementById('preview-final-amt');
+
+        let details = [];
+        if (res.discountAmt > 0) details.push(`-₹${res.discountAmt.toFixed(2)} Disc`);
+        if (res.gstAmt > 0) details.push(`+₹${res.gstAmt.toFixed(2)} GST`);
+
+        if (details.length > 0) {
+            labelEl.innerHTML = `Base: ₹${res.base.toFixed(2)} <span style="color:#7f8c8d; font-size:12px;">(${details.join(', ')})</span>`;
+        } else {
+            labelEl.innerText = `Final Item Total:`;
+        }
+        amtEl.innerText = `₹${res.finalAmt.toFixed(2)}`;
+    }
+
+    function formatExpenseSubtext(exp) {
+        let parts = [];
+        if (exp.discountVal > 0) {
+            parts.push(`Disc: ${exp.discountType === 'percent' ? exp.discountVal + '%' : '₹' + exp.discountVal}`);
+        }
+        if (exp.gstVal > 0) {
+            parts.push(`GST: ${exp.gstType === 'percent' ? exp.gstVal + '%' : '₹' + exp.gstVal}`);
+        }
+        if (parts.length === 0) return '';
+        return `Base: ₹${Math.round(exp.baseAmount ?? exp.amount)} | ${parts.join(' | ')}`;
     }
 
     // --- Event Name Management ---
@@ -294,10 +436,20 @@
         XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet([{ "Event": eventName, "Date": eventDate }]), "Settings");
         XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(people.map(p => ({ "Name": p }))), "People");
         
-        // Format sharedBy as string "AG (1), PM (2)"
+        // Format sharedBy as string "AG (1), PM (2)" and include Base/Discount/GST
         XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(expenses.map(e => {
             let sharedStr = Object.entries(e.sharedBy).map(([p,q]) => q !== 1 ? `${p} (${q})` : p).join(', ');
-            return { "Item Name": e.itemName, "Amount": e.amount, "Paid By": e.paidBy, "Shared By": sharedStr };
+            return {
+                "Item Name": e.itemName,
+                "Base Amount": e.baseAmount ?? e.amount,
+                "Discount Val": e.discountVal || 0,
+                "Discount Type": e.discountType || 'percent',
+                "GST Val": e.gstVal || 0,
+                "GST Type": e.gstType || 'percent',
+                "Amount": e.amount,
+                "Paid By": e.paidBy,
+                "Shared By": sharedStr
+            };
         })), "Expenses");
         
         XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(payments.map(p => ({
@@ -341,7 +493,24 @@
                         }
                     });
                 }
-                return { itemName: row["Item Name"], amount: parseFloat(row["Amount"]), paidBy: row["Paid By"], sharedBy: sharedObj };
+                let finalAmt = parseFloat(row["Amount"]);
+                let baseAmt = row["Base Amount"] !== undefined ? parseFloat(row["Base Amount"]) : finalAmt;
+                let discVal = row["Discount Val"] !== undefined ? parseFloat(row["Discount Val"]) : 0;
+                let discType = row["Discount Type"] || 'percent';
+                let gstVal = row["GST Val"] !== undefined ? parseFloat(row["GST Val"]) : 0;
+                let gstType = row["GST Type"] || 'percent';
+
+                return {
+                    itemName: row["Item Name"],
+                    baseAmount: baseAmt,
+                    discountVal: discVal,
+                    discountType: discType,
+                    gstVal: gstVal,
+                    gstType: gstType,
+                    amount: finalAmt,
+                    paidBy: row["Paid By"],
+                    sharedBy: sharedObj
+                };
             }).filter(e => !isNaN(e.amount)) : [];
             
             payments = workbook.Sheets["Payments"] ? XLSX.utils.sheet_to_json(workbook.Sheets["Payments"]).map(row => ({
@@ -426,7 +595,9 @@
         
         expenses.forEach(e => {
             let sharedStr = Object.entries(e.sharedBy).map(([p,q]) => q !== 1 ? `${p}(${q})` : p).join(', ');
-            text += `- ${e.itemName}: ₹${Math.round(e.amount)} (Paid by ${e.paidBy}, Shared by: ${sharedStr})\n`;
+            let sub = formatExpenseSubtext(e);
+            let subStr = sub ? ` [${sub}]` : '';
+            text += `- ${e.itemName}: ₹${Math.round(e.amount)}${subStr} (Paid by ${e.paidBy}, Shared by: ${sharedStr})\n`;
         });
 
         if(payments.length > 0) {
@@ -592,6 +763,7 @@
 
         document.getElementById('toggle-qty').checked = false;
         renderSplitInputs();
+        updateLiveExpensePreview();
 
         document.getElementById('setup-section').style.display = 'none';
         document.getElementById('input-section').style.display = 'block';
@@ -602,7 +774,15 @@
     // --- Input Handling: Expenses ---
     function submitExpense() {
         const itemName = document.getElementById('item-name').value.trim();
-        const amount = parseFloat(document.getElementById('amount').value);
+        const baseAmount = parseFloat(document.getElementById('amount').value);
+        const discountVal = parseFloat(document.getElementById('discount-val').value) || 0;
+        const discountType = document.getElementById('discount-type').value;
+        const gstVal = parseFloat(document.getElementById('gst-val').value) || 0;
+        const gstType = document.getElementById('gst-type').value;
+
+        const breakdown = computeItemBreakdown(baseAmount, discountVal, discountType, gstVal, gstType);
+        const amount = breakdown.finalAmt;
+
         const paidBy = document.getElementById('paid-by').value;
         const isQtyMode = document.getElementById('toggle-qty').checked;
         
@@ -619,11 +799,23 @@
             if (qty > 0) { sharedBy[p] = qty; totalQty += qty; }
         });
 
-        if (!itemName || isNaN(amount) || amount <= 0 || totalQty === 0) 
-            return alert('Invalid inputs. Make sure amount > 0 and at least one person shares it.');
+        if (!itemName || isNaN(baseAmount) || baseAmount <= 0 || amount <= 0 || totalQty === 0) 
+            return alert('Invalid inputs. Make sure base amount & final total > 0 and at least one person shares it.');
         
-        if (editingExpenseIndex === -1) expenses.push({ itemName, amount, paidBy, sharedBy });
-        else expenses[editingExpenseIndex] = { itemName, amount, paidBy, sharedBy };
+        const expObj = {
+            itemName,
+            baseAmount,
+            discountVal,
+            discountType,
+            gstVal,
+            gstType,
+            amount,
+            paidBy,
+            sharedBy
+        };
+
+        if (editingExpenseIndex === -1) expenses.push(expObj);
+        else expenses[editingExpenseIndex] = expObj;
         
         resetExpenseForm(); saveData(); updateUI();
     }
@@ -632,9 +824,15 @@
         editingExpenseIndex = idx;
         const exp = expenses[idx];
         document.getElementById('item-name').value = exp.itemName;
-        document.getElementById('amount').value = exp.amount;
+        document.getElementById('amount').value = exp.baseAmount !== undefined ? exp.baseAmount : exp.amount;
+        document.getElementById('discount-val').value = exp.discountVal || '';
+        document.getElementById('discount-type').value = exp.discountType || 'percent';
+        document.getElementById('gst-val').value = exp.gstVal || '';
+        document.getElementById('gst-type').value = exp.gstType || 'percent';
         document.getElementById('paid-by').value = exp.paidBy;
         
+        updateLiveExpensePreview();
+
         let needsQtyMode = Object.values(exp.sharedBy).some(q => q !== 1 && q !== 0);
         document.getElementById('toggle-qty').checked = needsQtyMode;
         
@@ -651,7 +849,13 @@
         editingExpenseIndex = -1;
         document.getElementById('item-name').value = '';
         document.getElementById('amount').value = '';
+        document.getElementById('discount-val').value = '';
+        document.getElementById('discount-type').value = 'percent';
+        document.getElementById('gst-val').value = '';
+        document.getElementById('gst-type').value = 'percent';
         
+        updateLiveExpensePreview();
+
         document.getElementById('toggle-qty').checked = false;
         renderSplitInputs();
         
@@ -726,8 +930,13 @@
 
         document.querySelector('#expenses-table tbody').innerHTML = expenses.map((exp, i) => {
             let sharedStr = Object.entries(exp.sharedBy).map(([p,q]) => q !== 1 ? `${p}(${q})` : p).join(', ');
+            let subText = formatExpenseSubtext(exp);
+            let subHtml = subText ? `<span class="amt-breakdown-sub">${subText}</span>` : '';
             return `<tr>
-                <td>${exp.itemName}</td><td>₹${Math.round(exp.amount)}</td><td>${exp.paidBy}</td><td>${sharedStr}</td>
+                <td>${exp.itemName}</td>
+                <td><strong>₹${Math.round(exp.amount)}</strong>${subHtml}</td>
+                <td>${exp.paidBy}</td>
+                <td>${sharedStr}</td>
                 <td style="display:flex; gap:5px;"><button class="btn-small btn-edit" onclick="editExpense(${i})">Edit</button><button class="btn-small btn-delete" onclick="deleteExpense(${i})">Del</button></td>
             </tr>`;
         }).join('');
